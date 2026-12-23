@@ -12,6 +12,7 @@ import { dumpSql } from './backup';
 import { NEXT_UPDATED_AT, nextTimestamp } from './repo';
 import { seedCategories, type Db } from './db';
 import { getAiSettings } from './aiSettings';
+import { newerVersions, parseClaudeModel } from './claudeVersions';
 import { MIGRATIONS } from './db/migrations';
 import { isAutoBackupDue, nextAutoBackup, runAutoBackup } from './autoBackup';
 import { loadConfig } from './config';
@@ -3852,7 +3853,13 @@ describe('reading invoices', () => {
     expect((await agent.get('/api/ai').expect(200)).body).toEqual({
       provider: 'claude',
       configured: false,
-      providers: { claude: { ...off, model: 'claude-haiku-5-5' }, gemini: { ...off, model: 'gemini-3.8-flash' } },
+      providers: { claude: { ...off, model: 'haiku' }, gemini: { ...off, model: 'gemini-3.8-flash' } },
+      claudeVersions: {
+        opus: { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+        sonnet: { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+        haiku: { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
+      },
+      claudeVersionProblem: null,
       filenamePattern: '{date}_{payee}_{invoice}_£{amount}',
     });
     await agent.post('/api/scans').attach('document', PDF, 'invoice.pdf').expect(404);
@@ -3866,17 +3873,17 @@ describe('reading invoices', () => {
     await agent.put('/api/ai/claude').send({}).expect(400);
     await agent.put('/api/ai/claude').send({ model: 'gpt-9' }).expect(400);
 
-    const res = await agent.put('/api/ai/claude').send({ apiKey: `  ${KEY} `, model: 'claude-sonnet-5-5' }).expect(200);
+    const res = await agent.put('/api/ai/claude').send({ apiKey: `  ${KEY} `, model: 'sonnet' }).expect(200);
     expect(checked.at(-1)).toEqual({ apiKey: KEY, model: 'claude-sonnet-5-5' });
-    expect(res.body).toMatchObject({ configured: true, providers: { claude: { configured: true, keyHint: 'sk-ant-api…WXYZ', keyAddedBy: NAME, model: 'claude-sonnet-5-5' } } });
+    expect(res.body).toMatchObject({ configured: true, providers: { claude: { configured: true, keyHint: 'sk-ant-api…WXYZ', keyAddedBy: NAME, model: 'sonnet' } } });
     expect(JSON.stringify((await agent.get('/api/ai')).body)).not.toContain('abcdefghij');
 
     // Changing only the model keeps the key, without checking it again.
     const before = checked.length;
-    expect((await agent.put('/api/ai/claude').send({ model: 'claude-haiku-5-5' }).expect(200)).body).toMatchObject({ configured: true, providers: { claude: { model: 'claude-haiku-5-5' } } });
+    expect((await agent.put('/api/ai/claude').send({ model: 'haiku' }).expect(200)).body).toMatchObject({ configured: true, providers: { claude: { model: 'haiku' } } });
     expect(checked).toHaveLength(before);
 
-    expect((await agent.delete('/api/ai/claude/key').expect(200)).body).toMatchObject({ configured: false, providers: { claude: { configured: false, keyHint: null, model: 'claude-haiku-5-5' } } });
+    expect((await agent.delete('/api/ai/claude/key').expect(200)).body).toMatchObject({ configured: false, providers: { claude: { configured: false, keyHint: null, model: 'haiku' } } });
     await agent.post('/api/scans').attach('document', PDF, 'invoice.pdf').expect(404);
   });
 
@@ -3904,7 +3911,7 @@ describe('reading invoices', () => {
     MIGRATIONS.filter((m) => m.version <= 20).forEach(run);
     db.prepare("INSERT INTO claude_settings (id, api_key) VALUES (1, 'sk-old')").run();
     MIGRATIONS.filter((m) => m.version > 20).forEach(run);
-    expect(getAiSettings(db as Db).providers.claude.model).toBe('claude-opus-5-5');
+    expect(getAiSettings(db as Db).providers.claude.model).toBe('opus');
     db.close();
   });
 
@@ -3918,19 +3925,19 @@ describe('reading invoices', () => {
   });
 
   it('keeps the key out of backups and through a restore and a reset', async () => {
-    await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'claude-sonnet-5-5' }).expect(200);
+    await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'sonnet' }).expect(200);
     await agent.put('/api/ai').send({ filenamePattern: '{payee} {date}' }).expect(200);
     const dump = (await agent.get('/api/backup.sql').expect(200)).text;
     expect(dump).not.toMatch(/INSERT INTO "ai_settings"/);
     expect(dump).not.toContain(KEY);
     await agent.post('/api/restore').attach('file', Buffer.from(dump), 'backup.sql').expect(200);
-    expect((await agent.get('/api/ai')).body).toMatchObject({ configured: true, providers: { claude: { model: 'claude-sonnet-5-5' } } });
+    expect((await agent.get('/api/ai')).body).toMatchObject({ configured: true, providers: { claude: { model: 'sonnet' } } });
     await agent.post('/api/reset').send({ confirm: 'RESET' }).expect(200);
-    expect((await agent.get('/api/ai')).body).toMatchObject({ configured: true, providers: { claude: { model: 'claude-sonnet-5-5' } }, filenamePattern: '{payee} {date}' });
+    expect((await agent.get('/api/ai')).body).toMatchObject({ configured: true, providers: { claude: { model: 'sonnet' } }, filenamePattern: '{payee} {date}' });
   });
 
   it('upgrades a backup made before the Claude integration, keeping the saved key', async () => {
-    await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'claude-haiku-5-5' }).expect(200);
+    await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'haiku' }).expect(200);
     await agent.put('/api/ai').send({ filenamePattern: '{payee} {date}' }).expect(200);
     const old = new Database(':memory:');
     old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT)');
@@ -3945,11 +3952,11 @@ describe('reading invoices', () => {
     expect(dump).not.toMatch(/claude_settings|ai_settings/);
 
     await agent.post('/api/restore').attach('file', Buffer.from(dump), 'backup.sql').expect(200);
-    expect((await agent.get('/api/ai')).body).toMatchObject({ configured: true, providers: { claude: { keyHint: 'sk-ant-api…WXYZ', model: 'claude-haiku-5-5' } }, filenamePattern: '{payee} {date}' });
+    expect((await agent.get('/api/ai')).body).toMatchObject({ configured: true, providers: { claude: { keyHint: 'sk-ant-api…WXYZ', model: 'haiku' } }, filenamePattern: '{payee} {date}' });
   });
 
   it('reads an invoice with the saved key and model, without saving anything', async () => {
-    await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'claude-sonnet-5-5' }).expect(200);
+    await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'sonnet' }).expect(200);
     const { id } = (await agent.post('/api/scans').attach('document', PDF, 'invoice.pdf').expect(201)).body;
     await ctx.scans.idle();
     expect((await agent.get(`/api/scans/${id}`).expect(200)).body.reading).toMatchObject({
@@ -3984,6 +3991,93 @@ describe('reading invoices', () => {
     expect(read).toEqual([]);
   });
 
+  describe('moving Claude to its newest versions', () => {
+    const model = (id: string, name: string) => ({ id, name });
+    const SAMPLE = { date: '2026-03-14', lineItems: [{ description: 'Beads', amount: '18.00', categoryId: '1' }], total: '18.00' };
+    let listed: { id: string; name: string }[];
+    /** What each model does with the sample invoice, if not read it properly. */
+    let trouble: Record<string, () => Record<string, unknown>>;
+    let tried: string[];
+
+    beforeEach(() => {
+      listed = [
+        model('claude-opus-5-6', 'Claude Opus 5.6'),
+        model('claude-sonnet-5-6', 'Claude Sonnet 5.6'),
+        model('claude-haiku-5-5', 'Claude Haiku 5.5'),
+        model('claude-haiku-4-5-20251001', 'Claude Haiku 4.5'),
+      ];
+      trouble = {};
+      tried = [];
+      ctx.readers.claude = {
+        async checkKey() {},
+        async listModels() {
+          return listed;
+        },
+        async readInvoice(_key, id, input) {
+          tried.push(id);
+          return toInvoiceReading(reply({ ...SAMPLE, ...trouble[id]?.() }), input.categories);
+        },
+      };
+    });
+    const save = async () => {
+      await agent.put('/api/ai/claude').send({ apiKey: KEY, model: 'opus' }).expect(200);
+      await ctx.claudeVersions.check();
+    };
+    const status = async () => (await agent.get('/api/ai').expect(200)).body;
+
+    it('uses a newer version once it has read a sample invoice, and tries it only once', async () => {
+      await save();
+      expect(tried).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6']);
+      expect(await status()).toMatchObject({
+        providers: { claude: { model: 'opus' } },
+        claudeVersions: { opus: { name: 'Claude Opus 5.6' }, sonnet: { name: 'Claude Sonnet 5.6' }, haiku: { name: 'Claude Haiku 5.5' } },
+        claudeVersionProblem: null,
+      });
+      await ctx.claudeVersions.check();
+      expect(tried).toHaveLength(2);
+      // Documents are read with it.
+      await agent.post('/api/scans').attach('document', PDF, 'invoice.pdf').expect(201);
+      await ctx.scans.idle();
+      expect(tried.at(-1)).toBe('claude-opus-5-6');
+    });
+
+    it('passes over a version that fails or misreads the sample, says so, and tries it again next time', async () => {
+      listed.unshift(model('claude-opus-6', 'Claude Opus 6'));
+      trouble['claude-opus-6'] = () => {
+        throw new HttpError(422, 'Not supported.');
+      };
+      trouble['claude-sonnet-5-6'] = () => ({ total: '1.00', lineItems: [{ description: 'Beads', amount: '1.00', categoryId: '1' }] });
+      await save();
+      const s = await status();
+      expect(s.claudeVersions).toMatchObject({ opus: { id: 'claude-opus-5-6' }, sonnet: { id: 'claude-sonnet-5-5' } });
+      expect(s.claudeVersionProblem).toMatch(/Claude Opus 6 is available.*Not supported\..*Claude Sonnet 5\.6 is available.*misread/);
+      trouble = {};
+      await ctx.claudeVersions.check();
+      expect(await status()).toMatchObject({ claudeVersions: { opus: { id: 'claude-opus-6' }, sonnet: { id: 'claude-sonnet-5-6' } }, claudeVersionProblem: null });
+    });
+
+    it('keeps the versions in use when Anthropic cannot be asked, and asks nothing while Gemini is chosen', async () => {
+      ctx.readers.claude.listModels = async () => {
+        throw new HttpError(502, 'No connection.');
+      };
+      await save();
+      expect(await status()).toMatchObject({ claudeVersions: { opus: { id: 'claude-opus-5-5' } }, claudeVersionProblem: expect.stringMatching(/No connection/) });
+      await agent.put('/api/ai').send({ provider: 'gemini' }).expect(200);
+      ctx.readers.claude.listModels = async () => listed;
+      await ctx.claudeVersions.check();
+      expect(tried).toEqual([]);
+    });
+
+    it('reads versions from model ids, leaving out variants and other kinds', () => {
+      expect(parseClaudeModel('claude-opus-5-6')).toEqual({ family: 'opus', version: [5, 6] });
+      expect(parseClaudeModel('claude-opus-6')).toEqual({ family: 'opus', version: [6, 0] });
+      expect(parseClaudeModel('claude-opus-4-20250514')).toEqual({ family: 'opus', version: [4, 0] });
+      expect(parseClaudeModel('claude-opus-5-6-fast')).toBeNull();
+      expect(parseClaudeModel('claude-fable-5-2')).toBeNull();
+      expect(newerVersions('opus', 'claude-opus-5-9', [model('claude-opus-5-10', 'a'), model('claude-opus-6', 'b'), model('claude-opus-5-9', 'c')]).map((m) => m.id)).toEqual(['claude-opus-6', 'claude-opus-5-10']);
+    });
+  });
+
   describe('with Gemini', () => {
     const GEMINI_KEY = 'AIzaSyA-abcdefghijklmnopqrstuvwxyz0123';
     let geminiRead: { apiKey: string; model: string; input: InvoiceInput }[];
@@ -4007,7 +4101,7 @@ describe('reading invoices', () => {
     it('keeps each provider\'s key, and reads with the one chosen', async () => {
       await agent.put('/api/ai/claude').send({ apiKey: KEY }).expect(200);
       await agent.put('/api/ai/gemini').send({ apiKey: 'AIza-bad' }).expect(422);
-      await agent.put('/api/ai/gemini').send({ model: 'claude-haiku-5-5' }).expect(400);
+      await agent.put('/api/ai/gemini').send({ model: 'haiku' }).expect(400);
       await agent.put('/api/ai/openai').send({ apiKey: KEY }).expect(404);
       await agent.put('/api/ai').send({ provider: 'openai' }).expect(400);
 
@@ -4112,7 +4206,7 @@ describe('reading invoices', () => {
     MIGRATIONS.filter((m) => m.version > 26).forEach(run);
     const s = getAiSettings(db as Db);
     expect(s.provider).toBe('claude');
-    expect(s.providers.claude).toEqual({ apiKey: 'sk-old', model: 'claude-sonnet-5-5', keyAddedBy: 'Jo', keyAddedAt: '2026-10-01T09:00:00.000Z' });
+    expect(s.providers.claude).toEqual({ apiKey: 'sk-old', model: 'sonnet', keyAddedBy: 'Jo', keyAddedAt: '2026-10-01T09:00:00.000Z' });
     expect(s.providers.gemini).toEqual({ apiKey: null, model: 'gemini-3.8-flash', keyAddedBy: null, keyAddedAt: null });
     expect(s.filenamePattern).toBe('{payee} {date}');
     db.close();

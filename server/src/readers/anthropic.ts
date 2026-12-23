@@ -3,13 +3,19 @@ import Anthropic from '@anthropic-ai/sdk';
 import { HttpError } from '../http';
 import { outputSchema, readRequest, SYSTEM, toInvoiceReading, type DocumentReader } from '../invoiceReader';
 
+/** Anthropic's own words, without the status and JSON the SDK's message wraps them in. */
+function reason(err: InstanceType<typeof Anthropic.APIError>): string {
+  const body = err.error as { error?: { message?: unknown } } | undefined;
+  return typeof body?.error?.message === 'string' ? body.error.message : err.message;
+}
+
 /** Turns the SDK's errors into ones the app can show. Never 401: the client would take it as being signed out. */
 function apiError(err: unknown): never {
   if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
     throw new HttpError(502, 'Anthropic refused the API key saved in Settings → AI Document Scanning.');
   }
   if (err instanceof Anthropic.RateLimitError) throw new HttpError(503, 'The Anthropic API is busy or the account is out of credit. Try again later.');
-  if (err instanceof Anthropic.BadRequestError) throw new HttpError(422, `Claude couldn't read that file: ${err.message}`);
+  if (err instanceof Anthropic.BadRequestError) throw new HttpError(422, `Claude couldn't read that file: ${reason(err)}`);
   if (err instanceof Anthropic.APIError) throw new HttpError(502, `The Anthropic API didn't answer properly (${err.status ?? 'no connection'}). Try again later.`);
   throw err;
 }
@@ -28,6 +34,16 @@ export const anthropicReader: DocumentReader = {
     }
   },
 
+  async listModels(apiKey) {
+    const models = [];
+    try {
+      for await (const m of new Anthropic({ apiKey }).models.list()) models.push({ id: m.id, name: m.display_name });
+    } catch (err) {
+      apiError(err);
+    }
+    return models;
+  },
+
   async readInvoice(apiKey, model, { data, mediaType, categories }) {
     if (mediaType === 'image/heic' || mediaType === 'image/heif') throw new HttpError(422, 'Claude can\'t read HEIC photos.');
     const client = new Anthropic({ apiKey });
@@ -43,7 +59,7 @@ export const anthropicReader: DocumentReader = {
         model,
         max_tokens: 16000,
         // If a safety check declines the request, the API retries it on another model. Haiku has no fallback.
-        ...(model === 'claude-haiku-5-5' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
+        ...(model.startsWith('claude-haiku-') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
         output_config: {
           effort: 'medium',
           format: { type: 'json_schema', schema: outputSchema(categories.map((c) => String(c.id))) },
@@ -56,6 +72,8 @@ export const anthropicReader: DocumentReader = {
     }
 
     if (response.stop_reason === 'refusal') throw new HttpError(422, 'Claude declined to read this document.');
+    // Newer models can stop this way; the SDK's types don't list it yet.
+    if ((response.stop_reason as string) === 'schema_enforcement_failed') throw new HttpError(502, 'Claude\'s reply couldn\'t be understood. Try again, or fill in the expense yourself.');
     if (response.stop_reason === 'max_tokens') throw new HttpError(422, 'The invoice was too long to read in one go.');
     const text = response.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
     let reply: unknown;

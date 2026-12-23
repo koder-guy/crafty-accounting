@@ -3,7 +3,7 @@
 import { Router } from 'express';
 import { aiProviderSettingsSchema, aiSettingsSchema, isAiProvider, type AiModel, type AiProvider } from '@crafty/shared';
 import type { AppContext } from '../context';
-import { aiStatus, getAiSettings, removeAiKey, saveAiKey, saveAiModel, saveFilenamePattern, saveProvider } from '../aiSettings';
+import { aiStatus, getAiSettings, modelId, removeAiKey, saveAiKey, saveAiModel, saveFilenamePattern, saveProvider } from '../aiSettings';
 import { HttpError, parseWith } from '../http';
 
 function providerParam(value: string): AiProvider {
@@ -13,9 +13,10 @@ function providerParam(value: string): AiProvider {
 
 export function aiRouter(ctx: AppContext): Router {
   const router = Router();
+  const status = () => aiStatus(ctx.db, ctx.claudeVersions.lastProblem());
 
   router.get('/', (_req, res) => {
-    res.json(aiStatus(ctx.db));
+    res.json(status());
   });
 
   router.put('/', (req, res) => {
@@ -26,7 +27,9 @@ export function aiRouter(ctx: AppContext): Router {
     })();
     // Documents left waiting may be readable now.
     ctx.scans.kick();
-    res.json(aiStatus(ctx.db));
+    // Claude's versions aren't looked up while Gemini is chosen.
+    if (input.provider) void ctx.claudeVersions.check();
+    res.json(status());
   });
 
   // A new key is checked with its provider before it's saved, against the model it will use.
@@ -34,18 +37,19 @@ export function aiRouter(ctx: AppContext): Router {
     const provider = providerParam(req.params.provider);
     const input = parseWith(aiProviderSettingsSchema(provider), req.body);
     const model = (input.model as AiModel | undefined) ?? getAiSettings(ctx.db).providers[provider].model;
-    if (input.apiKey) await ctx.readers[provider].checkKey(input.apiKey, model);
+    if (input.apiKey) await ctx.readers[provider].checkKey(input.apiKey, modelId(ctx.db, model));
     ctx.db.transaction(() => {
       if (input.apiKey) saveAiKey(ctx.db, provider, input.apiKey, req.user!.name);
       if (input.model) saveAiModel(ctx.db, provider, model);
     })();
     ctx.scans.kick();
-    res.json(aiStatus(ctx.db));
+    if (input.apiKey) void ctx.claudeVersions.check();
+    res.json(status());
   });
 
   router.delete('/:provider/key', (req, res) => {
     removeAiKey(ctx.db, providerParam(req.params.provider));
-    res.json(aiStatus(ctx.db));
+    res.json(status());
   });
 
   return router;

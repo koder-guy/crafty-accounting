@@ -3,7 +3,7 @@
 // schema the reply must follow and the checks on it are shared, so both read the same way.
 import path from 'node:path';
 import { z } from 'zod';
-import { AI_PROVIDER_INFO, parsePoundsToPence, PAYMENT_METHODS, splitDiscount, type AiModel, type AiProvider, type InvoiceReading } from '@crafty/shared';
+import { AI_PROVIDER_INFO, parsePoundsToPence, PAYMENT_METHODS, splitDiscount, type AiProvider, type InvoiceReading, type ModelVersion } from '@crafty/shared';
 import { HttpError } from './http';
 
 export type InvoiceMediaType = 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp' | 'image/heic' | 'image/heif';
@@ -25,8 +25,10 @@ export interface InvoiceInput {
 /** Calls to one AI provider, with the key saved in Settings → AI Document Scanning. Tests replace them. */
 export interface DocumentReader {
   /** Refuses (HttpError 422) a key the provider doesn't accept, or one that can't use the model. */
-  checkKey(apiKey: string, model: AiModel): Promise<void>;
-  readInvoice(apiKey: string, model: AiModel, input: InvoiceInput): Promise<InvoiceReading>;
+  checkKey(apiKey: string, model: string): Promise<void>;
+  readInvoice(apiKey: string, model: string, input: InvoiceInput): Promise<InvoiceReading>;
+  /** The models the key can use. Only Claude's are looked up. */
+  listModels?(apiKey: string): Promise<ModelVersion[]>;
 }
 
 /** The payee for every order placed on Amazon. */

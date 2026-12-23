@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { ClaudeVersions } from './claudeVersions';
 import type { Config } from './config';
 import { openDatabase, type Db } from './db';
 import { LiveUpdates } from './liveUpdates';
@@ -31,6 +32,8 @@ export interface AppContext {
   updates: Updates;
   /** Calls to each AI provider (checking a key, reading an invoice); tests replace them. */
   readers: Record<AiProvider, DocumentReader>;
+  /** Keeps each kind of Claude model on its newest version. */
+  claudeVersions: ClaudeVersions;
   /** Reads documents scanned in bulk with the chosen AI, in the background. */
   scans: ScanReader;
   /** Free and total space on the disk holding a folder; tests replace it. */
@@ -54,6 +57,7 @@ export function createContext(config: Config): AppContext {
   const ctx = { config, db, paths, liveUpdates: new LiveUpdates(), fetch: (...args) => globalThis.fetch(...args) } as AppContext;
   ctx.updates = new Updates(ctx);
   ctx.readers = { claude: anthropicReader, gemini: geminiReader };
+  ctx.claudeVersions = new ClaudeVersions(ctx);
   ctx.scans = new ScanReader(ctx);
   ctx.diskSpace = diskSpace;
   ctx.restartCaddy = restartCaddyService;

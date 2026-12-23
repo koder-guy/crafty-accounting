@@ -568,6 +568,19 @@ ALTER TABLE expense_line_items_new RENAME TO expense_line_items;
 CREATE INDEX idx_line_items_expense ON expense_line_items (expense_id);
 `,
   },
+  // The Claude model chosen becomes a kind (opus, sonnet, haiku) rather than one version of it, and
+  // claude_versions holds the version of each in use, as JSON, once a newer one has been found.
+  {
+    version: 34,
+    sql: `
+ALTER TABLE ai_settings ADD COLUMN claude_versions TEXT;
+UPDATE ai_settings SET claude_model = CASE
+  WHEN claude_model LIKE 'claude-opus-%' THEN 'opus'
+  WHEN claude_model LIKE 'claude-sonnet-%' THEN 'sonnet'
+  WHEN claude_model LIKE 'claude-haiku-%' THEN 'haiku'
+END;
+`,
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

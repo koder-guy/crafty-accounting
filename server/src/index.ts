@@ -1,5 +1,6 @@
 import { APP_NAME, APP_VERSION } from '@crafty/shared';
 import { createApp } from './app';
+import { startClaudeVersionChecks } from './claudeVersions';
 import { startAutoBackupScheduler } from './autoBackup';
 import { loadConfig } from './config';
 import { createContext } from './context';
@@ -28,6 +29,7 @@ try {
 const stopScheduler = startAutoBackupScheduler(ctx);
 const stopUpdateChecker = startUpdateChecker(ctx);
 const stopNotificationChecks = startNotificationChecks(ctx);
+const stopClaudeVersionChecks = startClaudeVersionChecks(ctx);
 // Carry on reading any scanned documents left waiting, or mid-read when the server stopped.
 ctx.scans.resume();
 
@@ -43,6 +45,7 @@ const shutdown = () => {
   stopScheduler();
   stopUpdateChecker();
   stopNotificationChecks();
+  stopClaudeVersionChecks();
   ctx.liveUpdates.closeAll();
   server.close(() => {
     ctx.db.close();

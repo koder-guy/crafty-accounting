@@ -4,6 +4,7 @@ import {
   AI_PROVIDER_INFO,
   AI_PROVIDERS,
   apiKeyHint,
+  CLAUDE_FAMILIES,
   DEFAULT_FILENAME_PATTERN,
   filenamePatternProblem,
   isAiModel,
@@ -11,6 +12,8 @@ import {
   type AiModel,
   type AiProvider,
   type AiStatus,
+  type ClaudeFamily,
+  type ModelVersion,
 } from '@crafty/shared';
 import type { Db } from './db';
 
@@ -37,7 +40,8 @@ export interface AiSettings {
 export interface ActiveReader {
   provider: AiProvider;
   apiKey: string;
-  model: AiModel;
+  /** The provider's id for the model: for Claude, the version in use of the kind chosen. */
+  model: string;
 }
 
 export function getAiSettings(db: Db): AiSettings {
@@ -61,13 +65,28 @@ export function getAiSettings(db: Db): AiSettings {
   };
 }
 
+/** The version of each kind of Claude model in use: the newest that has passed its check, else the first. */
+export function claudeVersions(db: Db): Record<ClaudeFamily, ModelVersion> {
+  const row = db.prepare('SELECT claude_versions FROM ai_settings WHERE id = 1').get() as { claude_versions: string | null } | undefined;
+  const saved = JSON.parse(row?.claude_versions ?? '{}') as Partial<Record<ClaudeFamily, ModelVersion>>;
+  return Object.fromEntries(CLAUDE_FAMILIES.map((f) => [f.id, saved[f.id] ?? f.firstVersion])) as Record<ClaudeFamily, ModelVersion>;
+}
+
+export function saveClaudeVersion(db: Db, family: ClaudeFamily, version: ModelVersion): void {
+  ensureRow(db);
+  db.prepare('UPDATE ai_settings SET claude_versions = ? WHERE id = 1').run(JSON.stringify({ ...claudeVersions(db), [family]: version }));
+}
+
+/** The provider's id for a model chosen in the settings. */
+export const modelId = (db: Db, model: AiModel): string => (isAiModel('claude', model) ? claudeVersions(db)[model].id : model);
+
 export function activeReader(db: Db): ActiveReader | null {
   const s = getAiSettings(db);
   const { apiKey, model } = s.providers[s.provider];
-  return apiKey ? { provider: s.provider, apiKey, model } : null;
+  return apiKey ? { provider: s.provider, apiKey, model: modelId(db, model) } : null;
 }
 
-export function aiStatus(db: Db): AiStatus {
+export function aiStatus(db: Db, claudeVersionProblem: string | null): AiStatus {
   const s = getAiSettings(db);
   const providers = Object.fromEntries(
     AI_PROVIDERS.map((p) => {
@@ -75,7 +94,7 @@ export function aiStatus(db: Db): AiStatus {
       return [p, { configured: apiKey !== null, keyHint: apiKey ? apiKeyHint(apiKey) : null, keyAddedBy, keyAddedAt, model }];
     }),
   ) as AiStatus['providers'];
-  return { provider: s.provider, configured: providers[s.provider].configured, providers, filenamePattern: s.filenamePattern };
+  return { provider: s.provider, configured: providers[s.provider].configured, providers, claudeVersions: claudeVersions(db), claudeVersionProblem, filenamePattern: s.filenamePattern };
 }
 
 const ensureRow = (db: Db) => db.prepare('INSERT OR IGNORE INTO ai_settings (id) VALUES (1)').run();

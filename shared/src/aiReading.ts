@@ -9,29 +9,56 @@ export type AiProvider = (typeof AI_PROVIDERS)[number];
 
 export const isAiProvider = (value: unknown): value is AiProvider => AI_PROVIDERS.includes(value as AiProvider);
 
-export const CLAUDE_MODELS = [
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', note: 'Most accurate, for messy or hard-to-read invoices. About 2–4p an invoice.' },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', note: 'Nearly as good for invoices, at about half the price. About 1–2p an invoice.' },
-  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', note: 'Cheapest; fine for clear, printed invoices. Well under 1p an invoice.' },
+/**
+ * The kinds of Claude model offered. The app moves each to its newest version by itself
+ * (`server/src/claudeVersions.ts`); `firstVersion` is what it uses until it has found and tried a newer one,
+ * so only put a version here that is known to read invoices.
+ */
+export const CLAUDE_FAMILIES = [
+  {
+    id: 'opus',
+    name: 'Claude Opus',
+    note: 'Most accurate, for messy or hard-to-read invoices. About 2–4p an invoice. From version 5.6, Anthropic keeps what is sent for 30 days.',
+    firstVersion: { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+  },
+  {
+    id: 'sonnet',
+    name: 'Claude Sonnet',
+    note: 'Nearly as good for invoices, at about half the price. About 1–2p an invoice.',
+    firstVersion: { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+  },
+  {
+    id: 'haiku',
+    name: 'Claude Haiku',
+    note: 'Cheapest; fine for clear, printed invoices. Well under 1p an invoice.',
+    firstVersion: { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
+  },
 ] as const;
+
+/** A model as its provider knows it, such as claude-opus-5-5, "Claude Opus 5.5". */
+export interface ModelVersion {
+  id: string;
+  name: string;
+}
 
 export const GEMINI_MODELS = [
   { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', note: 'Accurate for most invoices. About 1p an invoice.' },
   { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite', note: 'Cheapest; fine for clear, printed invoices. Well under 1p an invoice.' },
 ] as const;
 
-export type ClaudeModel = (typeof CLAUDE_MODELS)[number]['id'];
+export type ClaudeFamily = (typeof CLAUDE_FAMILIES)[number]['id'];
 export type GeminiModel = (typeof GEMINI_MODELS)[number]['id'];
-export type AiModel = ClaudeModel | GeminiModel;
+/** The model chosen: a kind of Claude, or a Gemini model. */
+export type AiModel = ClaudeFamily | GeminiModel;
 
 /** What the settings page says about each provider. */
 export const AI_PROVIDER_INFO = {
   claude: {
     name: 'Claude',
     company: 'Anthropic',
-    models: CLAUDE_MODELS,
+    models: CLAUDE_FAMILIES,
     /** For a new install. Installs from before it changed keep Opus (migration 21). */
-    defaultModel: 'claude-haiku-5-5' as ClaudeModel,
+    defaultModel: 'haiku' as ClaudeFamily,
     keyPlaceholder: 'sk-ant-…',
     console: { name: 'Anthropic Console', url: 'https://console.anthropic.com/settings/keys' },
     billing: 'Anthropic bills it per use, separately from a Claude subscription.',
@@ -53,7 +80,7 @@ export const AI_PROVIDER_INFO = {
 } as const;
 
 export const AI_MODEL_IDS = {
-  claude: CLAUDE_MODELS.map((m) => m.id) as [ClaudeModel, ...ClaudeModel[]],
+  claude: CLAUDE_FAMILIES.map((m) => m.id) as [ClaudeFamily, ...ClaudeFamily[]],
   gemini: GEMINI_MODELS.map((m) => m.id) as [GeminiModel, ...GeminiModel[]],
 };
 
@@ -118,6 +145,10 @@ export interface AiStatus {
   /** Its key is saved, so documents can be read. */
   configured: boolean;
   providers: Record<AiProvider, AiProviderStatus>;
+  /** The version of each kind of Claude model in use. */
+  claudeVersions: Record<ClaudeFamily, ModelVersion>;
+  /** Why a newer Claude version isn't in use, from the last check. */
+  claudeVersionProblem: string | null;
   /** How documents read are named, such as {date}_{payee}_{invoice}_£{amount}. */
   filenamePattern: string;
 }

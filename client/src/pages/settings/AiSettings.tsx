@@ -210,7 +210,7 @@ function ModelCard({ provider, status, canEdit }: { provider: AiProvider; status
   return (
     <Card>
       <CardHeader icon={<Cpu className="size-5 text-accent-soft" />} title="Model" />
-      <fieldset className="space-y-2 px-5 pb-6 sm:px-6" disabled={!canEdit || saveProvider.isPending}>
+      <fieldset className="min-w-0 space-y-2 px-5 pb-6 sm:px-6" disabled={!canEdit || saveProvider.isPending}>
         <legend className="sr-only">The {info.name} model that reads invoices</legend>
         {info.models.map((m) => (
           <label key={m.id} className={optionClass(chosen === m.id)}>
@@ -223,12 +223,18 @@ function ModelCard({ provider, status, canEdit }: { provider: AiProvider; status
               className="mt-1 size-4 accent-[var(--color-accent)]"
             />
             <span>
-              <span className="block text-sm font-medium text-ink">{m.name}</span>
+              <span className="block text-sm font-medium text-ink">{'firstVersion' in m ? status.claudeVersions[m.id].name : m.name}</span>
               <span className="block text-sm text-muted">{m.note}</span>
             </span>
           </label>
         ))}
         {saveProvider.error && <Alert>{saveProvider.error.message}</Alert>}
+        {provider === 'claude' && (
+          <p className="pt-1 text-sm text-muted">
+            Each moves to its newest version by itself. The app looks daily, and tries a new one on a sample invoice before using it.
+          </p>
+        )}
+        {provider === 'claude' && status.claudeVersionProblem && <Alert tone="warning"><span className="wrap-anywhere">{status.claudeVersionProblem}</span></Alert>}
         <p className="pt-1 text-xs text-faint">Prices are rough guides for a one or two page invoice, at {info.company}'s prices.</p>
       </fieldset>
     </Card>
