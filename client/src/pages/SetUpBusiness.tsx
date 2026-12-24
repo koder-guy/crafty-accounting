@@ -1,12 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Briefcase, Sparkles, Upload } from 'lucide-react';
+import { useNavigate } from 'react-router';
+import { ArrowLeft, Briefcase, Sparkles, Upload } from 'lucide-react';
 import { APP_NAME, type BusinessResponse } from '@crafty/shared';
 import { BusinessDetailsForm } from '../components/BusinessDetailsForm';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { Alert, Button } from '../components/ui';
+import { Alert, Button, Spinner } from '../components/ui';
 import { api } from '../lib/api';
-import { useCanEdit, useLoadSampleData, useLogout, useMe, useSampleData, useTaxYears } from '../lib/queries';
+import { useCanEdit, useCategories, useLoadSampleData, useLogout, useMe, useTaxYears } from '../lib/queries';
 
 function Badge() {
   return (
@@ -16,23 +17,52 @@ function Badge() {
   );
 }
 
+/** One of the two ways to start. */
+function Choice({ icon, title, children, action }: { icon: ReactNode; title: string; children: ReactNode; action: ReactNode }) {
+  return (
+    <div className="card flex flex-col p-6">
+      <div className="mb-4 flex size-12 items-center justify-center rounded-xl bg-accent-bg text-accent-soft">{icon}</div>
+      <h2 className="text-lg font-semibold text-white">{title}</h2>
+      <div className="mt-2 flex-1 text-sm text-muted">{children}</div>
+      <div className="mt-6">{action}</div>
+    </div>
+  );
+}
+
 /**
  * Shown instead of the app until the business details are saved (the server refuses other changes until then).
- * Editors fill them in, restore a backup that has them, or load the sample data's made-up business.
+ * With no books yet, editors first choose between the sample data's made-up business and setting up their own;
+ * with books (from before the app kept business details) they go straight to the form. Either way they can
+ * restore a backup that has the details instead.
  */
 export function SetUpBusiness({ business }: { business: BusinessResponse }) {
   const canEdit = useCanEdit();
   const { data: me } = useMe();
   const logout = useLogout();
   const qc = useQueryClient();
-  const { data: sample } = useSampleData();
-  const { data: years } = useTaxYears();
+  const navigate = useNavigate();
+  const { data: categories } = useCategories();
+  const { data: years, error: yearsError } = useTaxYears();
   const load = useLoadSampleData();
   const fileInput = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
-  const hasBooks = (years?.taxYears.length ?? 0) > 0;
+  const [enteringDetails, setEnteringDetails] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // If the tax years can't be loaded, take it that there are some: restoring then asks first.
+  const hasBooks = !years || years.taxYears.length > 0;
+  const choosing = !hasBooks && !enteringDetails;
+  const customCount = categories?.filter((c) => c.isCustom).length ?? 0;
+
+  // Moving between the choice and the form starts at the top, and screen readers hear the new heading.
+  const wasChoosing = useRef(choosing);
+  useEffect(() => {
+    if (wasChoosing.current === choosing) return;
+    wasChoosing.current = choosing;
+    window.scrollTo(0, 0);
+    heading.current?.focus({ preventScroll: true });
+  }, [choosing]);
 
   const restore = async (chosen: File) => {
     const form = new FormData();
@@ -77,81 +107,125 @@ export function SetUpBusiness({ business }: { business: BusinessResponse }) {
     );
   }
 
+  if (!years && !yearsError) return <Spinner />;
+
   return (
-    <div className="min-h-screen px-4 py-10">
-      <div className="mx-auto max-w-3xl space-y-6">
+    <div className={`min-h-screen px-4 py-10 ${choosing ? 'flex flex-col justify-center' : ''}`}>
+      <div className="mx-auto w-full max-w-3xl space-y-6">
         <div className="flex items-center gap-4">
           <Badge />
           <div>
-            <h1 className="text-xl font-bold text-white">Set up your business</h1>
+            <h1 ref={heading} tabIndex={-1} className="text-xl font-bold text-white outline-none">
+              {choosing ? `Welcome to ${APP_NAME}${me?.user ? `, ${me.user.name}` : ''}` : 'Set up your business'}
+            </h1>
             <p className="mt-1 text-sm text-muted">
-              Welcome to {APP_NAME}{me?.user ? `, ${me.user.name}` : ''}.{' '}
-              {hasBooks
-                ? 'Your books are safe: the app now keeps your business details too, so add them before carrying on.'
-                : 'Before adding any income or expenses, tell the app about your business.'}{' '}
-              Only the fields not marked optional are needed now; the rest can be added later in Settings → Business Details.
+              {choosing ? (
+                'How would you like to start?'
+              ) : (
+                <>
+                  {hasBooks && 'Your books are safe: the app now keeps your business details too, so add them before carrying on. '}
+                  Only the fields not marked optional are needed now; the rest can be added later in Settings → Business Details.
+                </>
+              )}
             </p>
           </div>
         </div>
 
-        <div className="card">
-          <BusinessDetailsForm business={business} submitLabel="Save and continue" extraActions={signOut} />
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="card flex flex-col p-5">
-            <div className="mb-2 flex items-center gap-2 font-semibold text-white">
-              <Upload className="size-4 text-accent-soft" aria-hidden />
-              Moving from another install?
-            </div>
-            <p className="flex-1 text-sm text-muted">Restore a backup (.zip or .sql). Its business details come with it.</p>
-            <input
-              ref={fileInput}
-              type="file"
-              accept=".zip,.sql"
-              className="hidden"
-              onChange={(e) => {
-                const chosen = e.target.files?.[0];
-                e.target.value = '';
-                if (!chosen) return;
-                // Restoring replaces the books, so ask first if there are any.
-                if (hasBooks) setFile(chosen);
-                else void restoreNow(chosen);
-              }}
-            />
-            <div className="mt-4">
-              <Button type="button" busy={restoring} onClick={() => fileInput.current?.click()}>
-                Restore a backup…
-              </Button>
-            </div>
-            {restoreError && (
-              <div className="mt-3">
-                <Alert>{restoreError}</Alert>
-              </div>
-            )}
-          </div>
-          {sample?.canLoad && (
-            <div className="card flex flex-col p-5">
-              <div className="mb-2 flex items-center gap-2 font-semibold text-white">
-                <Sparkles className="size-4 text-accent-soft" aria-hidden />
-                Just looking around?
-              </div>
-              <p className="flex-1 text-sm text-muted">
-                Load the sample data: a made-up craft business with five years of books. Clearing it later brings you back here.
-              </p>
-              <div className="mt-4">
-                <Button type="button" busy={load.isPending} onClick={() => load.mutate()}>
-                  Load sample data
+        {choosing && (
+          <div className="grid gap-4 md:grid-cols-2">
+            <Choice
+              icon={<Sparkles className="size-6" aria-hidden />}
+              title="Explore with sample data"
+              action={
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="w-full"
+                  busy={load.isPending}
+                  onClick={() => {
+                    // Clearing the sample data leaves the address at its settings page; start from the dashboard.
+                    void navigate('/', { replace: true });
+                    load.mutate();
+                  }}
+                >
+                  {load.isPending ? 'Loading sample data…' : 'Load sample data'}
                 </Button>
-              </div>
+              }
+            >
+              Look around a made-up craft business with five years of books, and try anything you like. When you’re ready for your own books, clear it and
+              you’ll come back here.
+              {customCount > 0 && (
+                <span className="mt-2 block text-out-soft">
+                  Your {customCount === 1 ? 'custom category' : `${customCount} custom categories`} will be deleted and replaced by the sample ones.
+                </span>
+              )}
               {load.error && (
                 <div className="mt-3">
                   <Alert>{load.error.message}</Alert>
                 </div>
               )}
-            </div>
+            </Choice>
+            <Choice
+              icon={<Briefcase className="size-6" aria-hidden />}
+              title="Set up my business"
+              action={
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="w-full"
+                  disabled={load.isPending}
+                  onClick={() => {
+                    void navigate('/', { replace: true });
+                    setEnteringDetails(true);
+                  }}
+                >
+                  Enter my details
+                </Button>
+              }
+            >
+              Start with empty books of your own. All you need now is your name, what the business does and its postcode.
+            </Choice>
+          </div>
+        )}
+
+        {/* Kept while choosing, so going back doesn't lose what was typed. */}
+        <div className={choosing ? 'hidden' : 'space-y-6'}>
+          {!hasBooks && (
+            <Button type="button" variant="ghost" className="-ml-3.5" onClick={() => setEnteringDetails(false)}>
+              <ArrowLeft className="size-4" aria-hidden />
+              Back
+            </Button>
           )}
+          <div className="card">
+            <BusinessDetailsForm business={business} submitLabel="Save and continue" extraActions={signOut} />
+          </div>
         </div>
+
+        {(choosing || hasBooks) && (
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-muted">
+            <span>Moving from another install?</span>
+            <Button type="button" variant="ghost" busy={restoring} disabled={load.isPending} onClick={() => fileInput.current?.click()}>
+              {!restoring && <Upload className="size-4" aria-hidden />}
+              Restore a backup…
+            </Button>
+            {choosing && signOut}
+          </div>
+        )}
+        {restoreError && <Alert>{restoreError}</Alert>}
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".zip,.sql"
+          className="hidden"
+          onChange={(e) => {
+            const chosen = e.target.files?.[0];
+            e.target.value = '';
+            if (!chosen) return;
+            // Restoring replaces the books, so ask first if there are any.
+            if (hasBooks) setFile(chosen);
+            else void restoreNow(chosen);
+          }}
+        />
       </div>
 
       <ConfirmDialog
