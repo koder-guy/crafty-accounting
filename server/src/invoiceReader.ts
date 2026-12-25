@@ -86,8 +86,8 @@ Read the document and fill in one expense:
 - temuOrder: true when the order was placed on Temu: Temu is named, or the seller is Whaleco (e.g. "Whaleco UK Limited"). Otherwise false.
 - invoiceNumber and orderNumber: as printed, or "" if absent.
 - paymentMethod: "card", "cash" or "bank_transfer" only when the document says how it was paid (a card receipt, "paid by BACS"); otherwise null.
-- lineItems: what was bought, one line per item or group of similar items, with its price including any VAT, before any discount or promotion. Put delivery or postage on its own line, at its full price even when a promotion makes it free. If the lines can't be read, give one line for the whole total paid.
-- discounts: each discount, promotion, voucher or saving taken off, described as printed (e.g. "Promotion: free delivery"), with amount the positive amount taken off. appliesToLine: the number of the line in lineItems it's taken off (1 for the first), e.g. a free delivery promotion is taken off the delivery line; null when it's taken off the whole order. [] when there are none. The lines less the discounts add up to the total paid.
+- lineItems: what was bought, one line per item or group of similar items, with its price including any VAT, before any discount or promotion. Put delivery or postage on its own line, at its full price even when a promotion makes it free. If the lines can't be read, give one line for the whole total paid. delivery: true for a line that is a delivery, postage or shipping charge, otherwise false (packaging or postage supplies that were bought are not delivery charges).
+- discounts: each discount, promotion, voucher or saving taken off, described as printed (e.g. "Promotion: free delivery"), with amount the positive amount taken off. appliesToLine: the number of the line in lineItems it's taken off (1 for the first), e.g. a free delivery promotion is taken off the delivery line; null when it's taken off the whole order. One for more than the delivery charge isn't taken off delivery: give the line it's for, or null if that isn't clear. [] when there are none. The lines less the discounts add up to the total paid.
 - description: for each line, what was bought, as it would be written in a ledger: about 60 characters at most. A short description stays as printed. Shorten a long one, such as an Amazon product title, to what the item is, the brand if it helps, and the size or quantity; leave out sales wording, lists of uses or compatible models, and colour or style options unless they matter. For example "SUNNYCLUE 1 Box 600Pcs Assorted Glass Beads for Jewellery Making Kit, Mixed Colour Loose Spacer Beads Craft Supplies for Bracelets Necklaces DIY" becomes "SUNNYCLUE assorted glass beads, 600 pcs".
 - categoryId: for each line, the id of the category from the list that fits best, or null if none does. The owner's own categories say which standard category they come under; prefer one of the owner's own when it fits.
 - total: the total paid, or null if the document shows none.
@@ -102,7 +102,7 @@ const replySchema = z.object({
   invoiceNumber: z.string(),
   orderNumber: z.string(),
   paymentMethod: z.enum(PAYMENT_METHODS).nullable(),
-  lineItems: z.array(z.object({ description: z.string(), amount: z.string(), categoryId: z.string().nullable() })),
+  lineItems: z.array(z.object({ description: z.string(), amount: z.string(), categoryId: z.string().nullable(), delivery: z.boolean().optional() })),
   discounts: z.array(z.object({ description: z.string(), amount: z.string(), appliesToLine: z.number().int().nullable() })).optional(),
   total: z.string().nullable(),
 });
@@ -126,11 +126,12 @@ export function outputSchema(categoryIds: string[]) {
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['description', 'amount', 'categoryId'],
+          required: ['description', 'amount', 'categoryId', 'delivery'],
           properties: {
             description: { type: 'string' },
             amount: { type: 'string' },
             categoryId: { anyOf: [{ type: 'string', enum: categoryIds }, { type: 'null' }] },
+            delivery: { type: 'boolean' },
           },
         },
       },
@@ -179,6 +180,7 @@ export function toInvoiceReading(reply: unknown, categories: InvoiceInput['categ
 
   // Each item by its number in the reply (1 for the first), for the discounts that say which they're taken off.
   const byNumber = new Map<number, InvoiceReading['lineItems'][number]>();
+  const deliveryItems = new Set<InvoiceReading['lineItems'][number]>();
   const items = r.lineItems.flatMap((line, index) => {
     const amountPence = parsePoundsToPence(line.amount);
     if (amountPence === null || amountPence <= 0) {
@@ -188,10 +190,41 @@ export function toInvoiceReading(reply: unknown, categories: InvoiceInput['categ
     const id = line.categoryId === null ? null : Number(line.categoryId);
     const item = { description: line.description.trim().slice(0, 500), amountPence, categoryId: id !== null && known.has(id) ? id : null };
     byNumber.set(index + 1, item);
+    if (line.delivery) deliveryItems.add(item);
     return [item];
   });
   // Discounts are lines with minus amounts, each in the category of the item it's taken off. One off the whole
   // order is split across the items' categories in proportion; failing both, it goes with the first item.
+  // One for more than is left of the delivery charge can't be for delivery, so it comes off the goods instead.
+  let deliveryLeft = [...deliveryItems].reduce((sum, i) => sum + i.amountPence, 0);
+  const takenOff = new Map<number | null, number>();
+  const goodsCategories = new Set<number | null>(categories.filter((c) => c.hmrcCode === 'costOfGoods').map((c) => c.id));
+  const place = (description: string, pence: number, target: InvoiceReading['lineItems'][number] | undefined): InvoiceReading['lineItems'] => {
+    const split = (pool: { amountPence: number; categoryId: number | null }[]) =>
+      splitDiscount(
+        pool.map((i) => ({ amountPence: i.amountPence, categoryId: i.categoryId!, disallowable: false })),
+        pence,
+      ).map((share) => ({ description, amountPence: -share.amountPence, categoryId: share.categoryId }));
+    if (deliveryItems.size > 0 && (!target || deliveryItems.has(target)) && pence > deliveryLeft) {
+      const others = items.filter((i) => !deliveryItems.has(i));
+      const goods = others.filter((i) => goodsCategories.has(i.categoryId));
+      // Goods bought for resale if they cost enough to take it off, else everything but delivery.
+      for (const pool of [goods, others]) {
+        const left = new Map<number | null, number>();
+        for (const i of pool) left.set(i.categoryId, (left.get(i.categoryId) ?? -(takenOff.get(i.categoryId) ?? 0)) + i.amountPence);
+        const groups = [...left].map(([categoryId, amountPence]) => ({ categoryId, amountPence })).filter((g) => g.amountPence > 0);
+        if (groups.reduce((sum, g) => sum + g.amountPence, 0) < pence) continue;
+        // With an item still to be given a category, so is the discount.
+        return groups.some((g) => g.categoryId === null) ? [{ description, amountPence: -pence, categoryId: null }] : split(groups);
+      }
+    }
+    if (target && deliveryItems.has(target)) deliveryLeft -= pence;
+    if (!target && items.every((i) => i.categoryId !== null)) {
+      const shares = split(items);
+      if (shares.length > 1) return shares;
+    }
+    return [{ description, amountPence: -pence, categoryId: (target ?? items[0]!).categoryId }];
+  };
   const discounts = (r.discounts ?? []).flatMap((discount) => {
     const description = discount.description.trim().slice(0, 500) || 'Discount';
     const pence = parsePoundsToPence(discount.amount.replace(/^-/, ''));
@@ -200,14 +233,9 @@ export function toInvoiceReading(reply: unknown, categories: InvoiceInput['categ
       return [];
     }
     const target = discount.appliesToLine === null ? undefined : byNumber.get(discount.appliesToLine);
-    if (!target && items.every((i) => i.categoryId !== null)) {
-      const shares = splitDiscount(
-        items.map((i) => ({ amountPence: i.amountPence, categoryId: i.categoryId!, disallowable: false })),
-        pence,
-      );
-      if (shares.length > 1) return shares.map((share) => ({ description, amountPence: -share.amountPence, categoryId: share.categoryId }));
-    }
-    return [{ description, amountPence: -pence, categoryId: (target ?? items[0]!).categoryId }];
+    const lines = place(description, pence, target);
+    for (const line of lines) takenOff.set(line.categoryId, (takenOff.get(line.categoryId) ?? 0) - line.amountPence);
+    return lines;
   });
   const lineItems = [...items, ...discounts];
   if (lineItems.some((l) => l.categoryId === null)) warnings.push('Choose a category for the lines left without one.');

@@ -4257,6 +4257,38 @@ describe('reading invoices', () => {
     expect(unknown.warnings).toHaveLength(1);
   });
 
+  it('takes a promotion for more than the delivery charge off the cost of goods', () => {
+    const expenseCats = categories.filter((c) => c.type === 'EXPENSE');
+    const goods = { description: 'Glass beads', amount: '30.00', categoryId: String(cat('costOfGoods')), delivery: false };
+    const printer = { description: 'Printer paper', amount: '20.00', categoryId: String(cat('otherExpenses')), delivery: false };
+    const delivery = { description: 'Delivery', amount: '4.00', categoryId: String(cat('adminCosts')), delivery: true };
+    const discountsOf = (lineItems: unknown[], ...discounts: [string, number | null][]) =>
+      toInvoiceReading(reply({ lineItems, discounts: discounts.map(([amount, appliesToLine]) => ({ description: 'Promotion', amount, appliesToLine })), total: null }), expenseCats)
+        .lineItems.filter((l) => l.amountPence < 0)
+        .map((l) => [l.amountPence, l.categoryId]);
+
+    // Whether the AI put it on the delivery line or on the whole order.
+    expect(discountsOf([goods, printer, delivery], ['5.00', 3])).toEqual([[-500, cat('costOfGoods')]]);
+    expect(discountsOf([goods, printer, delivery], ['5.00', null])).toEqual([[-500, cat('costOfGoods')]]);
+    // Up to the delivery charge it stays on delivery, and one on another line stays there.
+    expect(discountsOf([goods, delivery], ['4.00', 2])).toEqual([[-400, cat('adminCosts')]]);
+    expect(discountsOf([goods, printer, delivery], ['5.00', 2])).toEqual([[-500, cat('otherExpenses')]]);
+    // Free delivery already took the charge off, so a second promotion isn't for delivery.
+    expect(discountsOf([goods, delivery], ['4.00', 2], ['3.00', 2])).toEqual([[-400, cat('adminCosts')], [-300, cat('costOfGoods')]]);
+    // No goods, or too few: the other items, never delivery.
+    expect(discountsOf([printer, delivery], ['5.00', 2])).toEqual([[-500, cat('otherExpenses')]]);
+    expect(discountsOf([goods, printer, delivery], ['40.00', null])).toEqual([[-2400, cat('costOfGoods')], [-1600, cat('otherExpenses')]]);
+    // An item without a category: the discount waits for one too.
+    expect(discountsOf([{ ...printer, categoryId: null }, delivery], ['5.00', 2])).toEqual([[-500, null]]);
+    // One of the owner's own categories under cost of goods counts as goods.
+    const own = { id: 9999, name: 'Beads', hmrcCode: 'costOfGoods', isCustom: true };
+    const custom = toInvoiceReading(
+      reply({ lineItems: [printer, { ...goods, categoryId: '9999' }, delivery], discounts: [{ description: 'Promotion', amount: '5.00', appliesToLine: 3 }], total: '49.00' }),
+      [...expenseCats, own],
+    );
+    expect(custom.lineItems.at(-1)).toMatchObject({ amountPence: -500, categoryId: 9999 });
+  });
+
   it('keeps only what fits the form and says what to check', () => {
     const expenseCats = categories.filter((c) => c.type === 'EXPENSE');
     const reading = toInvoiceReading(
