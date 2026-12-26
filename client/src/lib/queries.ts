@@ -443,6 +443,7 @@ export function useScanMutations() {
     }),
     retry: useMutation({ mutationFn: (id: number) => api.post<Scan>(`/scans/${id}/retry`), onSettled }),
     discard: useMutation({ mutationFn: (id: number) => api.delete(`/scans/${id}`), onSettled }),
+    discardMany: useMutation({ mutationFn: (ids: number[]) => api.post<{ deleted: number }>('/scans/delete', { ids }), onSettled }),
   };
 }
 

@@ -203,6 +203,16 @@ export function deleteScan(ctx: AppContext, id: number): void {
   syncScansNotification(ctx);
 }
 
+/** Removes several scans and their files at once, skipping any already saved or discarded. Returns how many went. */
+export function deleteScans(ctx: AppContext, ids: number[]): number {
+  const rows = [...new Set(ids)].flatMap((id) => getScanRow(ctx.db, id) ?? []);
+  const remove = ctx.db.prepare('DELETE FROM scans WHERE id = ?');
+  ctx.db.transaction(() => rows.forEach((row) => remove.run(row.id)))();
+  for (const row of rows) removeDocumentFile(ctx, row.filename);
+  syncScansNotification(ctx);
+  return rows.length;
+}
+
 /** Reads waiting scans with the chosen AI in the background, a few at a time. */
 export class ScanReader {
   private running = 0;

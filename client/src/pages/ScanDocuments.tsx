@@ -98,13 +98,14 @@ function useScansReadSeen() {
 export function ScanDocuments() {
   useScansReadSeen();
   const { data, isLoading, error } = useScans();
-  const { add, retry, discard } = useScanMutations();
+  const { add, retry, discard, discardMany } = useScanMutations();
   const inputRef = useRef<HTMLInputElement>(null);
   const [stage, setStage] = useState<Stage | null>(null);
   const [tooLarge, setTooLarge] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const [discarding, setDiscarding] = useState<Scan | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
   const adding = stage?.step === 'adding';
 
   const upload = async (files: File[]) => {
@@ -313,6 +314,12 @@ export function ScanDocuments() {
                         Start checking
                       </ButtonLink>
                     )}
+                    {scans.length > 0 && (
+                      <Button type="button" variant="softDanger" disabled={adding} onClick={() => setDeletingAll(true)}>
+                        <Trash2 className="size-4" aria-hidden />
+                        Delete all
+                      </Button>
+                    )}
                   </div>
                 }
               />
@@ -378,6 +385,20 @@ export function ScanDocuments() {
           <p>
             {discarding?.originalName} is removed from the documents to check, and its file is deleted. Nothing in the books changes.
           </p>
+        </ConfirmDialog>
+        <ConfirmDialog
+          open={deletingAll && scans.length > 0}
+          title={scans.length === 1 ? 'Delete the scanned document?' : `Delete all ${scans.length} scanned documents?`}
+          confirmLabel={`Delete ${documents(scans.length)}`}
+          requireText="DELETE"
+          onConfirm={() => discardMany.mutateAsync(scans.map((s) => s.id))}
+          onClose={() => setDeletingAll(false)}
+        >
+          <p>
+            Every document in this list is removed and its file deleted, including any not read or checked yet. Expenses already saved, and the documents attached to them,
+            don't change.
+          </p>
+          <p>This can't be undone.</p>
         </ConfirmDialog>
       </PageBody>
     </>

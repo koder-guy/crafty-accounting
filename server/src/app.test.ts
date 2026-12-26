@@ -4454,6 +4454,35 @@ describe('scanning documents in bulk', () => {
     expect(files()).toEqual([]);
   });
 
+  it('deletes several scans and their files at once, leaving others and saved expenses alone', async () => {
+    const viewer = await addPerson('Accountant', 'read-only-password', 'viewer');
+    const year = await createYear();
+    const saved = (await scan('%PDF saved').expect(201)).body;
+    await agent
+      .post('/api/expenses')
+      .field('data', JSON.stringify(expense(year, { scanId: saved.id })))
+      .attach('documents', Buffer.from('%PDF saved'), 'saved.pdf')
+      .expect(201);
+    const ids = [(await scan('%PDF one').expect(201)).body.id, (await scan('%PDF two').expect(201)).body.id];
+    await ctx.scans.idle();
+    // Still being read when it's deleted: what the AI answers afterwards is dropped.
+    const reading = (await scan('%PDF reading').expect(201)).body.id;
+    const later = (await scan('%PDF later').expect(201)).body.id;
+
+    await viewer.post('/api/scans/delete').send({ ids }).expect(403);
+    await agent.post('/api/scans/delete').send({ ids: [] }).expect(400);
+    // One already saved is skipped, and one added since the list was shown is kept.
+    expect((await agent.post('/api/scans/delete').send({ ids: [...ids, reading, saved.id] }).expect(200)).body).toEqual({ deleted: 3 });
+    await ctx.scans.idle();
+    expect((await agent.get('/api/scans')).body.scans.map((s: { id: number }) => s.id)).toEqual([later]);
+    expect(files()).toHaveLength(2);
+    expect(files()).toContain('saved.pdf');
+
+    await agent.post('/api/scans/delete').send({ ids: [later] }).expect(200);
+    expect(files()).toEqual(['saved.pdf']);
+    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'scans-read'").get()).toEqual({ n: 0 });
+  });
+
   it('waits for a key, and lets only editors add, retry or discard', async () => {
     const viewer = await addPerson('Accountant', 'read-only-password', 'viewer');
     await scan('%PDF viewer', 'v.pdf', viewer).expect(403);

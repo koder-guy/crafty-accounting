@@ -3,13 +3,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Router, type RequestHandler } from 'express';
+import { z } from 'zod';
 import type { ScanList } from '@crafty/shared';
 import type { AppContext } from '../context';
 import { activeReader, getAiSettings } from '../aiSettings';
 import { ALLOWED_EXTENSIONS, createUploader, decodeUploadName, documentPath, ensureSpaceFor, sendStoredFile, uploadSpace } from '../documents';
-import { HttpError, parseId } from '../http';
+import { HttpError, parseId, parseWith } from '../http';
 import { syncScansNotification } from '../notifications';
-import { addScan, deleteScan, fillFingerprints, getScan, getScanRow, listScans, scanProblem } from '../scans';
+import { addScan, deleteScan, deleteScans, fillFingerprints, getScan, getScanRow, listScans, scanProblem } from '../scans';
+
+const deleteManySchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(100_000) });
 
 export function scansRouter(ctx: AppContext): Router {
   const router = Router();
@@ -67,6 +70,11 @@ export function scansRouter(ctx: AppContext): Router {
     ctx.db.prepare("UPDATE scans SET status = 'waiting', error = NULL WHERE id = ?").run(row.id);
     ctx.scans.kick();
     res.json(getScan(ctx.db, row.id));
+  });
+
+  // Delete all: by id, so one added since the list was shown is kept.
+  router.post('/delete', (req, res) => {
+    res.json({ deleted: deleteScans(ctx, parseWith(deleteManySchema, req.body).ids) });
   });
 
   router.delete('/:id', (req, res) => {
