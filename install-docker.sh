@@ -70,6 +70,13 @@ main() {
   src="$(mktemp -d)"
   curl -fsSL "$TARBALL" | tar -xz -C "$src" --strip-components=1 \
     || { rm -rf "$src"; fail "couldn't download the app ($BRANCH) from $TARBALL."; }
+  # The newest release should never be older than what's here; if it is, it was picked wrongly.
+  local running new
+  running="$(app_version "$DIR")"; new="$(app_version "$src")"
+  if [ -z "${CRAFTY_BRANCH:-}${CRAFTY_TARBALL:-}" ] && [ -n "$running" ] && [ -n "$new" ] && older_version "$new" "$running"; then
+    rm -rf "$src"
+    fail "the newest release found ($new) is older than the version installed ($running), so nothing was changed. To install it anyway, give CRAFTY_BRANCH=v$new."
+  fi
   cp -R "$src/." "$DIR/"
   rm -rf "$src"
   chmod +x "$DIR/install-docker.sh"
@@ -470,8 +477,18 @@ latest_release() {
   local tags
   tags="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$1/tags?per_page=100")" \
     || fail "couldn't find the latest release on GitHub. Run this again, or give CRAFTY_BRANCH (e.g. CRAFTY_BRANCH=main)."
-  printf '%s\n' "$tags" | sed -n 's/.*"name": *"\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' \
-    | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1 | grep . || echo main
+  # Every tag name, however GitHub lays out its reply (it can come on one line), newest last.
+  printf '%s' "$tags" | grep -o '"name": *"v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*"' \
+    | grep -o 'v[0-9][0-9.]*' | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1 | grep . || echo main
+}
+
+# The version in an app folder's source, e.g. 1.9.1.
+# Empty, not an error, when there's none (a new install).
+app_version() { sed -n "s/^export const APP_VERSION = '\(.*\)';/\1/p" "$1/shared/src/index.ts" 2>/dev/null || true; }
+
+# Whether version $1 (e.g. 1.9.1) is older than $2.
+older_version() {
+  [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$1" ]
 }
 
 # Whether a folder holds an install made by this script.
