@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addDaysIso,
+  discountSplit,
   discountSummary,
   parseDiscountAmount,
   splitDiscount,
@@ -679,6 +680,25 @@ describe('discounts', () => {
       [2, 100],
     ]);
     expect(splitDiscount(items.slice(0, 2), 333).map((s) => s.amountPence)).toEqual([250, 83]);
+  });
+
+  it('offers to split a discount once, and only across items with something left to take it off', () => {
+    const lines = items.slice(0, 2).map((i) => ({ ...i, description: 'Item' }));
+    const promotion = { description: 'Promotion', amountPence: -400, categoryId: 1, disallowable: false };
+    const parts = discountSplit(promotion, lines);
+    expect(parts.map((s) => [s.categoryId, s.amountPence])).toEqual([[1, 300], [2, 100]]);
+
+    // Neither part can be split again; without the other part, it can.
+    const [a, b] = parts.map((s) => ({ ...promotion, categoryId: s.categoryId, amountPence: -s.amountPence }));
+    expect(discountSplit(a!, [...lines, b!])).toEqual([]);
+    expect(discountSplit(b!, [...lines, a!])).toEqual([]);
+    expect(discountSplit(a!, lines)).toHaveLength(2);
+    // Another discount doesn't stop it, unless it leaves only one category to take it off.
+    expect(discountSplit(promotion, [...lines, { ...promotion, description: 'Voucher', categoryId: 2, amountPence: -200 }])).toHaveLength(2);
+    expect(discountSplit(promotion, [...lines, { ...promotion, description: 'Free delivery', categoryId: 2, amountPence: -1000 }])).toEqual([]);
+    expect(discountSplit(promotion, lines.slice(0, 1))).toEqual([]);
+    // Not in a category yet.
+    expect(discountSplit({ ...promotion, categoryId: null }, lines)).toHaveLength(2);
   });
 
   it('reads an amount or a percentage of the items', () => {

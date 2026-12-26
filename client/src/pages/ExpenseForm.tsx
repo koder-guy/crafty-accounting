@@ -6,10 +6,10 @@ import { BadgePercent, ExternalLink, Plus, Split, Trash2 } from 'lucide-react';
 import {
   CASH_BASIS_UNUSED_CODE,
   discountProblems,
+  discountSplit,
   formatGBP,
   isPercentage,
   parseDiscountAmount,
-  splitDiscount,
   displayTaxYear,
   isNeverAllowable,
   formatDisplayDate,
@@ -352,23 +352,21 @@ function ExpenseFormPage() {
       if (line.discount && line.categoryId !== onlyCategory) setValue(`lineItems.${i}.categoryId`, onlyCategory, { shouldDirty: true });
     });
   }, [onlyCategory, priced.filter((l) => l.discount).length]); // eslint-disable-line react-hooks/exhaustive-deps
-  const itemGroups = new Set(priced.filter((l) => !l.discount && l.categoryId).map((l) => `${l.categoryId}:${l.disallowable}`));
+
+  /** The parts a discount can be split into, one per category; none if it's already split. */
+  const splitParts = (index: number) => {
+    const line = priced[index];
+    if (!line?.discount || line.pence === null) return [];
+    return discountSplit(
+      { description: line.description, amountPence: line.pence, categoryId: line.categoryId ? Number(line.categoryId) : null, disallowable: line.disallowable },
+      complete.filter((l) => l.index !== index),
+    );
+  };
 
   /** Replaces a discount on several categories with one per category, in proportion to what their items cost. */
   const splitAt = (index: number) => {
     const line = getValues(`lineItems.${index}`);
-    const pence = priced[index]?.pence;
-    if (pence === null || pence === undefined) return;
-    // In proportion to what each category has left after its other discounts, so a free delivery isn't taken off again.
-    const left = complete.filter((l) => l.index !== index).map((l) => ({ ...l }));
-    for (const off of left.filter((l) => l.amountPence < 0)) {
-      for (const item of left.filter((l) => l.amountPence > 0 && l.categoryId === off.categoryId && l.disallowable === off.disallowable)) {
-        const taken = Math.min(item.amountPence, -off.amountPence);
-        item.amountPence -= taken;
-        off.amountPence += taken;
-      }
-    }
-    const shares = splitDiscount(left.filter((l) => l.amountPence > 0), -pence);
+    const shares = splitParts(index);
     if (shares.length === 0) return;
     remove(index);
     insert(
@@ -684,7 +682,7 @@ function ExpenseFormPage() {
                     if (field.discount) {
                       const line = priced[index] ?? { discount: true, disallowable: false, choosable: false, pence: null };
                       const problem = lineProblems.find((p) => p.index === index)?.message;
-                      const splittable = itemGroups.size > 1 && line.pence !== null;
+                      const splittable = splitParts(index).length > 0;
                       return (
                         <tr key={field.id} className="align-top bg-ok/5">
                           <td className="px-4 py-3">

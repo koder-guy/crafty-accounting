@@ -102,6 +102,31 @@ export function splitDiscount(items: DiscountCheckLine[], discountPence: number)
     .map((s) => ({ categoryId: s.categoryId, disallowable: s.disallowable, amountPence: s.pence }));
 }
 
+/**
+ * The parts a discount can be split into, one per item group, or none when there's nothing to split:
+ * it's already one of several parts (another discount with the same description, off other items), or
+ * it would all come off one group. `others` are the expense's other lines. The parts are in proportion
+ * to what each group has left after the other discounts, so a free delivery isn't taken off again.
+ */
+export function discountSplit(
+  discount: { description: string; amountPence: number; categoryId: number | null; disallowable: boolean },
+  others: (DiscountCheckLine & { description: string })[],
+): DiscountSplitShare[] {
+  const own = discount.categoryId === null ? null : groupKey({ categoryId: discount.categoryId, disallowable: discount.disallowable });
+  const name = (text: string) => text.trim().toLowerCase();
+  if (others.some((l) => isDiscount(l) && name(l.description) === name(discount.description) && groupKey(l) !== own)) return [];
+  const left = others.map((l) => ({ ...l }));
+  for (const off of left.filter(isDiscount)) {
+    for (const item of left.filter((l) => l.amountPence > 0 && groupKey(l) === groupKey(off))) {
+      const taken = Math.min(item.amountPence, -off.amountPence);
+      item.amountPence -= taken;
+      off.amountPence += taken;
+    }
+  }
+  const shares = splitDiscount(left.filter((l) => l.amountPence > 0), -discount.amountPence);
+  return shares.length > 1 ? shares : [];
+}
+
 export interface DiscountSummaryLine {
   description: string;
   /** Taken off, as a positive number. */
