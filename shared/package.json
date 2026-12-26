@@ -1,6 +1,6 @@
 {
   "name": "@crafty/shared",
-  "version": "1.10.99",
+  "version": "1.10.100",
   "private": true,
   "license": "MIT",
   "type": "module",
