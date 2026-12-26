@@ -486,7 +486,7 @@ user_main() {
   fi
   # install-docker.sh uses the same folder name, laid out differently.
   if [ -f "$DIR/docker-compose.yml" ] || grep -qs '^# Written by install-docker.sh' "$DIR/.env"; then
-    fail "$DIR has the Docker install. Update that with $DIR/install-docker.sh."
+    fail "$DIR has the Docker install. Update that with $DIR/update-docker.sh."
   fi
   mkdir -p "$DIR"
   cd "$DIR"

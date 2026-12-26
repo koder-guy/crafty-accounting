@@ -36,7 +36,7 @@ Needs Docker (on a Mac, Docker Desktop or OrbStack; on Linux the script offers t
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/koder-guy/crafty-accounting/main/install-docker.sh)"
 ```
 
-It sets everything up in `~/crafty-accounting` and starts the containers. To update, run `~/crafty-accounting/install-docker.sh` again.
+It sets everything up in `~/crafty-accounting` and starts the containers. To update, run `~/crafty-accounting/update-docker.sh`, which saves a backup first.
 
 Both installers ask which address you'll browse to (if the server has more than one) and for an optional domain name. Ports 80 and 443 are used unless you set `CRAFTY_HTTP_PORT` and `CRAFTY_HTTPS_PORT` before the command.
 

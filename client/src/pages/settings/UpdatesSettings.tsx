@@ -39,11 +39,11 @@ function HowToUpdate({ status, version }: { status: UpdateStatus; version: strin
     return (
       <div className="space-y-3">
         <p className="text-sm text-muted">
-          This copy runs in Docker, which it can't update from inside. On the computer Docker runs on, run the installer again. It keeps
-          your books and settings, and takes a few minutes.
+          This copy runs in Docker, which it can't update from inside. On the computer Docker runs on, run its update script. It saves a
+          backup first, keeps your books and settings, and takes a few minutes.
         </p>
-        <CopyableCommand command={`${status.installDir ?? '~/crafty-accounting'}/install-docker.sh`} />
-        {!status.installDir && <p className="text-xs text-faint">If you installed it somewhere else, use the install-docker.sh in that folder.</p>}
+        <CopyableCommand command={`${status.installDir ?? '~/crafty-accounting'}/update-docker.sh`} />
+        {!status.installDir && <p className="text-xs text-faint">If you installed it somewhere else, use the update-docker.sh in that folder.</p>}
       </div>
     );
   }

@@ -4,7 +4,8 @@
 #
 #   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/koder-guy/crafty-accounting/main/install-docker.sh)"
 #
-# To update, run ~/crafty-accounting/install-docker.sh again.
+# To update, run ~/crafty-accounting/update-docker.sh, which runs the newest copy of this script
+# with CRAFTY_UPDATE=1. Running this one again updates too. Either saves a backup first.
 #
 # Needs Docker with Compose: Docker Desktop (or OrbStack) on a Mac. On Linux it
 # offers to install Docker with Docker's own script (get.docker.com) if it's missing.
@@ -24,6 +25,8 @@
 #                          it's added to the app's Addresses, in Settings → HTTPS Certificate)
 #   CRAFTY_BRANCH          branch or tag to install (default: the latest release)
 #   CRAFTY_TARBALL         URL of the app's source .tar.gz, instead of GitHub's for CRAFTY_BRANCH
+#   CRAFTY_SKIP_BACKUP=1   update without saving a backup first
+#   CRAFTY_UPDATE=1        only update: stop if there's no install, or it's already the latest release
 #   CRAFTY_PROJECT         Docker Compose project name (default crafty-accounting)
 #   CRAFTY_REPO            GitHub repository to install from (default koder-guy/crafty-accounting)
 
@@ -58,11 +61,20 @@ main() {
     fail "$DIR has the install made without Docker (install.sh). Update that with $DIR/crafty update, or put this one somewhere else with CRAFTY_DIR."
   fi
 
+  # update-docker.sh never makes a new install.
+  if [ -n "${CRAFTY_UPDATE:-}" ] && ! { [ -f "$DIR/.env" ] && [ -f "$DIR/docker-compose.yml" ]; }; then
+    fail "there's no Docker install in $DIR to update. If it's somewhere else, give its folder: CRAFTY_DIR=/path/to/it. To make a new one, see the README."
+  fi
+
   check_docker
 
   # ---- The app's source ----
   local BRANCH TARBALL
   if [ -n "${CRAFTY_BRANCH:-}" ]; then BRANCH="$CRAFTY_BRANCH"; elif [ -n "${CRAFTY_TARBALL:-}" ]; then BRANCH="from $CRAFTY_TARBALL"; else BRANCH="$(latest_release "$REPO")"; fi
+  if [ -n "${CRAFTY_UPDATE:-}" ] && [ -z "${CRAFTY_BRANCH:-}${CRAFTY_TARBALL:-}" ] && [ "v$(running_version)" = "$BRANCH" ]; then
+    printf '\n%sYou already have the newest version (%s).%s Nothing was changed.\n' "$green" "${BRANCH#v}" "$reset"
+    return 0
+  fi
   TARBALL="${CRAFTY_TARBALL:-https://github.com/$REPO/archive/$BRANCH.tar.gz}"
   step "Downloading the app ($BRANCH)"
   mkdir -p "$DIR"
@@ -77,9 +89,14 @@ main() {
     rm -rf "$src"
     fail "the newest release found ($new) is older than the version installed ($running), so nothing was changed. To install it anyway, give CRAFTY_BRANCH=v$new."
   fi
+  # With the download in hand, and before anything changes.
+  if [ -f "$DIR/.env" ] && [ -f "$DIR/docker-compose.yml" ]; then
+    backup_first || { rm -rf "$src"; fail "couldn't save a backup, so nothing was changed. To update without one, run this again with CRAFTY_SKIP_BACKUP=1 before the command."; }
+  fi
   cp -R "$src/." "$DIR/"
   rm -rf "$src"
   chmod +x "$DIR/install-docker.sh"
+  [ ! -f "$DIR/update-docker.sh" ] || chmod +x "$DIR/update-docker.sh"
   cd "$DIR"
 
   # ---- Addresses ----
@@ -276,7 +293,7 @@ Docker starts it again whenever Docker itself starts.
   Stop:        cd $DIR && $DOCKER_CMD compose stop
   Start:       cd $DIR && $DOCKER_CMD compose start
   Log:         cd $DIR && $DOCKER_CMD compose logs -f
-  Update:      $DIR/install-docker.sh
+  Update:      $DIR/update-docker.sh
   Settings:    $ENV_FILE
   Backups:     $DIR/backups (daily); the books are in the crafty-data Docker volume
 EOF
@@ -489,6 +506,47 @@ app_version() { sed -n "s/^export const APP_VERSION = '\(.*\)';/\1/p" "$1/shared
 # Whether version $1 (e.g. 1.9.1) is older than $2.
 older_version() {
   [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$1" ]
+}
+
+# Runs a command in the install's app container, or in a new one from the same image when the app is
+# stopped or can't start. Fails if the app was never built.
+in_app() {
+  (
+    cd "$DIR" || exit 1
+    if [ -n "$(compose ps --status running -q crafty-accounting 2>/dev/null)" ] && compose exec -T crafty-accounting true </dev/null 2>/dev/null; then
+      compose exec -T crafty-accounting "$@" </dev/null
+    else
+      $DOCKER_CMD image inspect crafty-accounting:latest >/dev/null 2>&1 || exit 1
+      compose run --rm --no-deps -T crafty-accounting "$@" </dev/null
+    fi
+  )
+}
+
+# The version the app's container was built from, which is what's running: the source in the folder
+# is already newer if an update's build failed. Empty if it isn't running.
+running_version() {
+  (cd "$DIR" && compose exec -T crafty-accounting node -p 'require("/app/server/package.json").version' </dev/null 2>/dev/null) || true
+}
+
+# Saves a backup with the version installed, before it's replaced. Fails only if there are books to
+# back up and it couldn't.
+backup_first() {
+  [ -z "${CRAFTY_SKIP_BACKUP:-}" ] || return 0
+  step "Saving a backup"
+  if ! $DOCKER_CMD image inspect crafty-accounting:latest >/dev/null 2>&1; then
+    echo "The app hasn't been built here yet, so there's nothing to back up."
+    return 0
+  fi
+  # Whether the version installed can (1.10.102 and later); any other failure is a problem.
+  local can file folder
+  can="$(in_app sh -c 'test -f server/dist/backupNow.js && echo yes || echo no')" || return 1
+  if [ "$can" = no ]; then
+    echo "The version installed can't save one from here, so carrying on without. The daily backups are kept."
+    return 0
+  fi
+  file="$(in_app node server/dist/backupNow.js)" || return 1
+  folder="$(env_value BACKUP_HOST_DIR)"
+  echo "Saved $file in ${folder:-./backups}."
 }
 
 # Whether a folder holds an install made by this script.
